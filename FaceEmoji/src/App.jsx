@@ -1,71 +1,100 @@
 import { useEffect, useRef, useState } from "react";
-import * as faceapi from "face-api.js";
+import { FilesetResolver, GestureRecognizer } from "@mediapipe/tasks-vision";
 
-const INVERTED_MAP = {
-  happy: "sad",
-  sad: "happy",
-  angry: "surprised",
-  surprised: "neutral",
-  fearful: "happy",
-  disgusted: "happy",
-  neutral: "happy",
+const GESTURE_TO_MOVE = {
+  Closed_Fist: "rock",
+  Open_Palm: "paper",
+  Victory: "scissors",
 };
 
-function getTopExpression(expressions) {
-  let topLabel = "neutral";
-  let topScore = 0;
+const MOVES = ["rock", "paper", "scissors"];
 
-  for (const [label, score] of Object.entries(expressions)) {
-    if (score > topScore) {
-      topScore = score;
-      topLabel = label;
-    }
+function getWinner(player, computer) {
+  if (!player) return "No hand detected!";
+  if (player === computer) return "Draw!";
+  if (
+    (player === "rock" && computer === "scissors") ||
+    (player === "paper" && computer === "rock") ||
+    (player === "scissors" && computer === "paper")
+  ) {
+    return "You Win!";
   }
-
-  return topLabel;
+  return "Computer Wins!";
 }
 
 function App() {
-  const [modelsLoaded, setModelsLoaded] = useState(false);
-  const [loadError, setLoadError] = useState("");
-  const [cameraError, setCameraError] = useState("");
-  const [characterState, setCharacterState] = useState("happy");
+  const [modelReady, setModelReady] = useState(false);
+  const [error, setError] = useState("");
+  const [liveMove, setLiveMove] = useState(null);
+
+  // Game states: "idle" | "countdown" | "result"
+  const [phase, setPhase] = useState("idle");
+  const [count, setCount] = useState(3);
+  const [roundResult, setRoundResult] = useState(null);
+  const [score, setScore] = useState({ player: 0, computer: 0 });
 
   const videoRef = useRef(null);
+  const recognizerRef = useRef(null);
+  const latestMoveRef = useRef(null);
 
+  // 1. Load MediaPipe GestureRecognizer from remote model URL
   useEffect(() => {
     let isMounted = true;
 
-    const loadModels = async () => {
+    const initRecognizer = async () => {
       try {
-        await Promise.all([
-          faceapi.nets.tinyFaceDetector.loadFromUri("/tiny_face_detector"),
-          faceapi.nets.faceLandmark68Net.loadFromUri("/face_landmark_68"),
-          faceapi.nets.faceExpressionNet.loadFromUri("/face_expression"),
-        ]);
+        const vision = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+        );
+
+        const createOptions = (delegate) => ({
+          baseOptions: {
+            modelAssetPath:
+              "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task",
+            delegate,
+          },
+          runningMode: "VIDEO",
+          numHands: 1,
+        });
+
+        let recognizer;
+        try {
+          recognizer = await GestureRecognizer.createFromOptions(
+            vision,
+            createOptions("GPU")
+          );
+        } catch {
+          recognizer = await GestureRecognizer.createFromOptions(
+            vision,
+            createOptions("CPU")
+          );
+        }
 
         if (isMounted) {
-          setModelsLoaded(true);
+          recognizerRef.current = recognizer;
+          setModelReady(true);
+        } else {
+          recognizer.close();
         }
-      } catch (error) {
+      } catch (err) {
         if (isMounted) {
-          setLoadError(
-            error instanceof Error ? error.message : "Unable to load face models.",
+          setError(
+            err instanceof Error ? err.message : "Failed to load gesture model."
           );
         }
       }
     };
 
-    loadModels();
-
+    initRecognizer();
     return () => {
       isMounted = false;
+      recognizerRef.current?.close();
     };
   }, []);
 
+  // 2. Start DroidCam stream
   useEffect(() => {
-    if (!modelsLoaded) return;
-
+    if (!modelReady) return;
     let stream = null;
     let isActive = true;
 
@@ -77,60 +106,50 @@ function App() {
         });
 
         if (!isActive) {
-          stream.getTracks().forEach((track) => track.stop());
+          stream.getTracks().forEach((t) => t.stop());
           return;
         }
 
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-          setCameraError("");
         }
-      } catch (error) {
+      } catch (err) {
         if (isActive) {
-          setCameraError(
-            error instanceof Error ? error.message : "Unable to access camera.",
+          setError(
+            err instanceof Error ? err.message : "Unable to access camera."
           );
         }
       }
     };
 
     startVideo();
-
     return () => {
       isActive = false;
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-      }
+      stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [modelsLoaded]);
+  }, [modelReady]);
 
+  // 3. Continuous hand gesture recognition loop
   useEffect(() => {
-    if (!modelsLoaded || loadError || cameraError) return;
+    if (!modelReady || error) return;
 
     let frameId = null;
-    let isDetecting = false;
+    let lastVideoTime = -1;
 
-    const detectLoop = async () => {
+    const detectLoop = () => {
       const video = videoRef.current;
+      const recognizer = recognizerRef.current;
 
-      if (video && video.readyState === 4 && !isDetecting) {
-        isDetecting = true;
-        try {
-          const detection = await faceapi
-            .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
-            .withFaceLandmarks()
-            .withFaceExpressions();
+      if (video && recognizer && video.readyState === 4) {
+        if (video.currentTime !== lastVideoTime) {
+          lastVideoTime = video.currentTime;
+          const results = recognizer.recognizeForVideo(video, performance.now());
 
-          if (detection?.expressions) {
-            const raw = getTopExpression(detection.expressions);
-            const inverted = INVERTED_MAP[raw] ?? "neutral";
+          const topGesture = results.gestures?.[0]?.[0]?.categoryName;
+          const mappedMove = GESTURE_TO_MOVE[topGesture] ?? null;
 
-            setCharacterState((prev) => (prev === inverted ? prev : inverted));
-          }
-        } catch (err) {
-          console.error("Detection error:", err);
-        } finally {
-          isDetecting = false;
+          latestMoveRef.current = mappedMove;
+          setLiveMove((prev) => (prev === mappedMove ? prev : mappedMove));
         }
       }
 
@@ -138,60 +157,104 @@ function App() {
     };
 
     frameId = requestAnimationFrame(detectLoop);
+    return () => cancelAnimationFrame(frameId);
+  }, [modelReady, error]);
 
-    return () => {
-      if (frameId) {
-        cancelAnimationFrame(frameId);
-      }
-    };
-  }, [modelsLoaded, loadError, cameraError]);
+  // 4. Countdown timer for each round
+  useEffect(() => {
+    if (phase !== "countdown") return;
 
-  const centerText = loadError
-    ? `Unable to load models: ${loadError}`
-    : cameraError
-      ? `Unable to start camera: ${cameraError}`
-      : !modelsLoaded
-        ? "Loading..."
-        : characterState;
+    if (count >= 0) {
+      const timer = setTimeout(() => setCount((c) => c - 1), 800);
+      return () => clearTimeout(timer);
+    }
+
+    const playerMove = latestMoveRef.current;
+    const computerMove = MOVES[Math.floor(Math.random() * MOVES.length)];
+    const outcome = getWinner(playerMove, computerMove);
+
+    setRoundResult({ playerMove, computerMove, outcome });
+    setScore((prev) => ({
+      player: prev.player + (outcome === "You Win!" ? 1 : 0),
+      computer: prev.computer + (outcome === "Computer Wins!" ? 1 : 0),
+    }));
+    setPhase("result");
+  }, [phase, count]);
+
+  const startRound = () => {
+    setRoundResult(null);
+    latestMoveRef.current = null;
+    setCount(3);
+    setPhase("countdown");
+  };
 
   return (
     <main
       style={{
         minHeight: "100vh",
         display: "flex",
+        flexDirection: "column",
         alignItems: "center",
         justifyContent: "center",
-        margin: 0,
+        gap: "1.5rem",
+        textAlign: "center",
       }}
     >
-      {modelsLoaded && !loadError && (
-        <video
-          ref={videoRef}
-          autoPlay
-          muted
-          playsInline
-          width={640}
-          height={480}
-          style={{
-            position: "fixed",
-            opacity: 0,
-            pointerEvents: "none",
-            width: 1,
-            height: 1,
-          }}
-        />
-      )}
-
-      <h1
-        data-character-state={characterState}
+      <video
+        ref={videoRef}
+        autoPlay
+        muted
+        playsInline
+        width={640}
+        height={480}
         style={{
-          fontSize: "clamp(2.5rem, 8vw, 5rem)",
-          textTransform: "capitalize",
-          margin: 0,
+          position: "fixed",
+          opacity: 0,
+          pointerEvents: "none",
+          width: 1,
+          height: 1,
         }}
-      >
-        {centerText}
-      </h1>
+      />
+
+      {error ? (
+        <p>{error}</p>
+      ) : !modelReady ? (
+        <h1>Loading hand model...</h1>
+      ) : (
+        <>
+          <p>
+            You: {score.player} — CPU: {score.computer}
+          </p>
+
+          {phase === "idle" && (
+            <>
+              <h1>Rock · Paper · Scissors</h1>
+              <p>Detected hand: {liveMove ?? "Show fist, palm, or peace sign"}</p>
+              <button onClick={startRound}>Start Round</button>
+            </>
+          )}
+
+          {phase === "countdown" && (
+            <>
+              <h1 style={{ fontSize: "5rem", margin: 0 }}>
+                {count > 0 ? count : "SHOOT!"}
+              </h1>
+              <p>Live sign: {liveMove ?? "..."}</p>
+            </>
+          )}
+
+          {phase === "result" && roundResult && (
+            <>
+              <h1>{roundResult.outcome}</h1>
+              <p>
+                You: <strong>{roundResult.playerMove ?? "None"}</strong> vs CPU:{" "}
+                <strong>{roundResult.computerMove}</strong>
+              </p>
+              <button onClick={startRound}>Play Again</button>
+            </>
+          )}
+        </>
+      )}
     </main>
   );
 }
