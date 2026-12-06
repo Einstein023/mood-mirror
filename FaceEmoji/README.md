@@ -1,16 +1,56 @@
-# React + Vite
+# Hand Gesture RPS
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Hand Gesture RPS is a browser-based Rock, Paper, Scissors game that uses your webcam and Google's MediaPipe Gesture Recognizer to turn hand signs into moves.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- Recognizes rock, paper, and scissors in real time
+- Runs a three-second countdown before each round
+- Tracks player and CPU scores
+- Uses GPU acceleration when available with an automatic CPU fallback
+- Stops the camera and closes the gesture recognizer when the app unmounts
 
-## React Compiler
+## Supported gestures
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+| Move | Gesture |
+| --- | --- |
+| Rock | Closed fist |
+| Paper | Open palm |
+| Scissors | Victory sign |
 
-## Expanding the Oxlint configuration
+## Getting started
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+### Requirements
+
+- Node.js 18 or newer
+- A webcam
+- A browser that supports `getUserMedia`
+- HTTPS or `localhost` for camera access
+
+### Install and run
+
+```bash
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite, allow camera access, and select **Start Round**.
+
+### Available scripts
+
+```bash
+npm run dev
+npm run build
+npm run lint
+npm run preview
+```
+
+## Privacy
+
+Gesture recognition runs locally in the browser. Camera frames are not uploaded by this project. MediaPipe model and runtime assets are loaded from public CDNs.
+
+## Built with
+
+- React
+- Vite
+- MediaPipe Tasks Vision
